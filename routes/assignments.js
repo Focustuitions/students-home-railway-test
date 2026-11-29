@@ -297,6 +297,80 @@ router.get('/pending', (req, res) => {
 
 // Export only unsubmitted assignments for the selected academic year / optional filters.
 // Overdue items remain pending and are labelled Overdue in the spreadsheet.
+// Export one complete assignment/imposition work report, including both Pending and Submitted students.
+router.get('/work-report/:id/export', (req, res) => {
+  const yearId = resolveYearId(req.query.academic_year_id);
+  const workId = Number(req.params.id);
+  if (!Number.isSafeInteger(workId) || workId <= 0) {
+    return res.status(400).json({ error: 'Invalid assignment work selected.' });
+  }
+
+  const anchor = db.prepare('SELECT id, academic_year_id, given_date, due_date, assignment_type, subject, teacher_name, student_class, details FROM student_assignments WHERE id = ? AND academic_year_id = ?')
+    .get(workId, yearId);
+  if (!anchor) return res.status(404).json({ error: 'Assignment or imposition work was not found for this academic year.' });
+
+  // Division is deliberately not part of the matching key, so a class-wide work is reported together.
+  const rows = db.prepare("SELECT sa.*, s.status AS current_student_status FROM student_assignments sa LEFT JOIN students s ON s.admission_no = sa.admission_no AND s.academic_year_id = sa.academic_year_id WHERE sa.academic_year_id = ? AND sa.given_date IS ? AND sa.due_date IS ? AND sa.assignment_type IS ? AND sa.subject IS ? AND sa.teacher_name IS ? AND sa.student_class IS ? AND COALESCE(sa.details, '') = COALESCE(?, '') ORDER BY sa.student_division COLLATE NOCASE, sa.student_name COLLATE NOCASE, sa.admission_no COLLATE NOCASE")
+    .all(yearId, anchor.given_date, anchor.due_date, anchor.assignment_type, anchor.subject,
+      anchor.teacher_name, anchor.student_class, anchor.details);
+
+  if (!rows.length) return res.status(404).json({ error: 'No student records were found for this work.' });
+
+  const submittedCount = rows.filter(row => (row.submission_status || 'Pending') === 'Submitted').length;
+  const pendingCount = rows.length - submittedCount;
+  const data = [
+    ["Students' Home — Assignment / Imposition Work Report"],
+    ['Academic Year ID', yearId],
+    ['Work Type', anchor.assignment_type || ''],
+    ['Subject', anchor.subject || ''],
+    ['Teacher', anchor.teacher_name || ''],
+    ['Class', anchor.student_class || ''],
+    ['Date Given', anchor.given_date || ''],
+    ['Due Date', anchor.due_date || ''],
+    [],
+    ['Total Students', rows.length, 'Submitted', submittedCount, 'Pending', pendingCount],
+    [],
+    ['Sl. No.', 'Submission Status', 'Admission No.', 'Student Name', 'Class', 'Division',
+      'Date Given', 'Due Date', 'Submitted Date', 'Submitted By', 'Work Type', 'Subject', 'Teacher', 'Work Details'],
+    ...rows.map((row, index) => [
+      index + 1,
+      (row.submission_status || 'Pending') === 'Submitted' ? 'Submitted' : 'Pending',
+      row.admission_no,
+      row.student_name,
+      row.student_class,
+      row.student_division || '',
+      row.given_date || '',
+      row.due_date || '',
+      row.submitted_date || '',
+      row.submitted_by || '',
+      row.assignment_type || '',
+      row.subject || '',
+      row.teacher_name || '',
+      row.details || '',
+    ]),
+  ];
+
+  const ws = XLSX.utils.aoa_to_sheet(data);
+  ws['!cols'] = [
+    { wch: 9 }, { wch: 18 }, { wch: 17 }, { wch: 28 }, { wch: 9 }, { wch: 11 },
+    { wch: 14 }, { wch: 14 }, { wch: 16 }, { wch: 18 }, { wch: 20 }, { wch: 16 },
+    { wch: 20 }, { wch: 36 },
+  ];
+  ws['!autofilter'] = { ref: 'A12:N' + (12 + rows.length) };
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Work Report');
+  const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+
+  const safePart = value => String(value || '').normalize('NFKD')
+    .replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '').slice(0, 36) || 'Work';
+  const filename = 'Students_Home_' + safePart(anchor.assignment_type) + '_' +
+    safePart(anchor.subject) + '_Class' + safePart(anchor.student_class) + '_' +
+    safePart(anchor.given_date) + '.xlsx';
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', 'attachment; filename="' + filename + '"');
+  res.send(buffer);
+});
+
 router.get('/pending/export', (req, res) => {
   const filters = getFilters(req.query);
   const rows = readAssignments({ ...filters, status: 'Pending' })
