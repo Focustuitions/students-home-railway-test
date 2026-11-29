@@ -2279,6 +2279,75 @@ async function renderAssignments() {
       <td>${escape(r.details || '—')}</td><td>${statusBadge('Pending', r.due_date)}</td><td>${actionButton(r)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty-state"><p>No pending assignments. All recorded work has been submitted.</p></div>';
     bindSubmissionButtons($('#as-pending-register'));
   }
+  function renderWorkReports() {
+    const container = $('#as-work-reports');
+    const grouped = new Map();
+
+    allYearRecords.forEach(row => {
+      // Keep a class-wide work together in one report across all its divisions.
+      const key = JSON.stringify([
+        row.given_date || '',
+        row.due_date || '',
+        row.assignment_type || '',
+        row.subject || '',
+        row.teacher_name || '',
+        row.student_class || '',
+        row.details || '',
+      ]);
+      if (!grouped.has(key)) grouped.set(key, { id: row.id, sample: row, rows: [] });
+      grouped.get(key).rows.push(row);
+    });
+
+    const groups = [...grouped.values()].sort((a, b) =>
+      String(b.sample.given_date || '').localeCompare(String(a.sample.given_date || '')) ||
+      Number(b.id || 0) - Number(a.id || 0)
+    );
+
+    $('#as-work-reports-count').textContent = groups.length
+      ? groups.length + ' work report(s) available. Each Excel file includes submitted and pending students.'
+      : 'No assignment or imposition works have been recorded for this academic year.';
+
+    if (!groups.length) {
+      container.innerHTML = '<div class="empty-state"><p>No assignment or imposition reports are available yet.</p></div>';
+      return;
+    }
+
+    container.innerHTML = '<table><thead><tr><th>Work</th><th>Class / Division(s)</th><th>Given Date</th><th>Due Date</th><th>Students</th><th>Submitted</th><th>Pending</th><th>Excel Report</th></tr></thead><tbody>' +
+      groups.map(group => {
+        const sample = group.sample;
+        const submitted = group.rows.filter(row => (row.submission_status || 'Pending') === 'Submitted').length;
+        const pending = group.rows.length - submitted;
+        const divisions = [...new Set(group.rows.map(row => String(row.student_division || '').trim()).filter(Boolean))]
+          .sort((a, b) => a.localeCompare(b));
+        const divisionLabel = divisions.length ? divisions.join(', ') : '—';
+        const classLabel = 'Class ' + (sample.student_class || '—') +
+          (divisions.length > 1 ? ' · Divisions ' + divisionLabel : ' · ' + divisionLabel);
+        const workLabel = (sample.assignment_type || 'Assignment') + ' — ' + (sample.subject || 'Work');
+        return '<tr>' +
+          '<td><strong>' + escape(workLabel) + '</strong><br><small>' + escape(sample.details || '—') +
+          '</small><br><small>Teacher: ' + escape(sample.teacher_name || '—') + '</small></td>' +
+          '<td>' + escape(classLabel) + '</td>' +
+          '<td>' + escape(sample.given_date || '—') + '</td>' +
+          '<td>' + escape(sample.due_date || '—') + '</td>' +
+          '<td>' + group.rows.length + '</td>' +
+          '<td><span class="tag tt-c0">' + submitted + '</span></td>' +
+          '<td><span class="tag">' + pending + '</span></td>' +
+          '<td><button type="button" class="btn btn-primary btn-small" data-as-work-report="' +
+          escape(group.id) + '">Download Excel</button></td></tr>';
+      }).join('') +
+      '</tbody></table>';
+
+    $('[data-as-work-report]', container).forEach(button => {
+      button.addEventListener('click', () => {
+        const params = new URLSearchParams();
+        if (currentYearId) params.set('academic_year_id', currentYearId);
+        const query = params.toString();
+        window.location.href = '/api/assignments/work-report/' + encodeURIComponent(button.dataset.asWorkReport) +
+          '/export' + (query ? '?' + query : '');
+      });
+    });
+  }
+
   function renderHistory() {
     $('#as-history-count').textContent = `${historyRecords.length} submitted assignment(s) in history. Reverse a submission to return it to the Pending list.`;
     $('#as-history-register').innerHTML = historyRecords.length ? `<table><thead><tr><th>Submitted Date</th><th>Admission No.</th><th>Student</th><th>Class &amp; Div.</th><th>Subject</th><th>Teacher</th><th>Work Details</th><th>Status</th><th>Submitted By</th><th>Action</th></tr></thead><tbody>${historyRecords.map(r => `
@@ -2332,7 +2401,7 @@ async function renderAssignments() {
     const qs = queryYear();
     [allYearRecords, pendingRecords] = await Promise.all([api('/assignments' + qs), api('/assignments/pending' + qs)]);
     historyRecords = allYearRecords.filter(r => (r.submission_status || 'Pending') === 'Submitted');
-    renderStats(); renderPending(); renderHistory(); await loadRegister();
+    renderStats(); renderPending(); renderWorkReports(); renderHistory(); await loadRegister();
   }
   function renderPreview(data) {
     previewData = data;
@@ -2430,11 +2499,6 @@ async function renderAssignments() {
     try { await refreshAssignments(); toast('Assignment and imposition statuses refreshed.'); }
     catch (err) { toast(err.message, true); }
     finally { btn.disabled = false; }
-  });
-  $('#as-export-pending').addEventListener('click', () => {
-    if (!pendingRecords.length) { toast('There are no pending assignments to export.', true); return; }
-    const params = new URLSearchParams(); if (currentYearId) params.set('academic_year_id', currentYearId);
-    window.location.href = '/api/assignments/pending/export?' + params.toString();
   });
   $('#as-export').addEventListener('click', () => {
     if (!records.length) { toast('There are no assignment records to export.', true); return; }
